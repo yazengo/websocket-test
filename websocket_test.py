@@ -10,8 +10,6 @@ import sys
 import argparse
 from typing import Optional
 import websockets
-from websockets.client import WebSocketClientProtocol
-
 
 async def test_websocket_connection(url: str, timeout: int = 10, wait_time: int = 5) -> dict:
     """
@@ -40,8 +38,6 @@ async def test_websocket_connection(url: str, timeout: int = 10, wait_time: int 
         ssl_context.check_hostname = True
         ssl_context.verify_mode = ssl.CERT_REQUIRED
     
-    websocket: Optional[WebSocketClientProtocol] = None
-    
     try:
         # Attempt to connect
         websocket = await asyncio.wait_for(
@@ -62,7 +58,6 @@ async def test_websocket_connection(url: str, timeout: int = 10, wait_time: int 
                     'cipher': ssl_object.cipher(),
                     'compression': ssl_object.compression(),
                     'selected_alpn_protocol': ssl_object.selected_alpn_protocol(),
-                    'selected_npn_protocol': ssl_object.selected_npn_protocol(),
                 }
                 
                 # Add certificate information if available
@@ -84,10 +79,37 @@ async def test_websocket_connection(url: str, timeout: int = 10, wait_time: int 
         result['ping_successful'] = True
         result['ping_rtt'] = round((ping_end - ping_start) * 1000, 2)  # RTT in milliseconds
         
-        # Wait for specified time before closing
+        # Wait for specified time and listen for incoming messages
         print(f"\n⏳ Waiting {wait_time} seconds before closing connection...")
-        await asyncio.sleep(wait_time)
-        print(f"⏱️  Wait time elapsed, closing connection.")
+        print(f"📨 Listening for incoming messages...\n")
+        
+        start_time = asyncio.get_event_loop().time()
+        received_messages = []
+        
+        while (asyncio.get_event_loop().time() - start_time) < wait_time:
+            remaining_time = wait_time - (asyncio.get_event_loop().time() - start_time)
+            try:
+                # Try to receive a message with timeout
+                message = await asyncio.wait_for(websocket.recv(), timeout=min(remaining_time, 1.0))
+                timestamp = asyncio.get_event_loop().time() - start_time
+                
+                # Print the received message
+                if isinstance(message, str):
+                    print(f"[{timestamp:.2f}s] 📩 Received text message: {message}")
+                    received_messages.append({'type': 'text', 'data': message, 'timestamp': timestamp})
+                elif isinstance(message, bytes):
+                    print(f"[{timestamp:.2f}s] 📦 Received binary message: {len(message)} bytes")
+                    received_messages.append({'type': 'binary', 'length': len(message), 'timestamp': timestamp})
+                    
+            except asyncio.TimeoutError:
+                # No message received in this interval, continue waiting
+                continue
+            except websockets.exceptions.ConnectionClosed:
+                print(f"\n⚠️  Connection closed by server")
+                break
+        
+        result['received_messages'] = received_messages
+        print(f"\n⏱️  Wait time elapsed, closing connection.")
         
     except asyncio.TimeoutError:
         result['error'] = f'Connection timeout after {timeout} seconds'
@@ -121,6 +143,13 @@ def print_result(result: dict) -> None:
         rtt = result.get('ping_rtt', 'N/A')
         print(f"Ping Test: ✓ Successful (RTT: {rtt}ms)")
     
+    # Print received messages summary
+    if result.get('received_messages'):
+        messages = result['received_messages']
+        text_count = sum(1 for m in messages if m.get('type') == 'text')
+        binary_count = sum(1 for m in messages if m.get('type') == 'binary')
+        print(f"Messages Received: {len(messages)} total ({text_count} text, {binary_count} binary)")
+    
     # Print SSL information
     if result['ssl_info']:
         print(f"\n{'SSL/TLS Information':─^60}")
@@ -143,9 +172,6 @@ def print_result(result: dict) -> None:
         
         if ssl_info.get('selected_alpn_protocol'):
             print(f"  ALPN Protocol: {ssl_info['selected_alpn_protocol']}")
-        
-        if ssl_info.get('selected_npn_protocol'):
-            print(f"  NPN Protocol: {ssl_info['selected_npn_protocol']}")
         
         # Print certificate information
         if 'peer_certificate' in ssl_info:
