@@ -81,34 +81,75 @@ async def test_websocket_connection(url: str, timeout: int = 10, wait_time: int 
         
         # Wait for specified time and listen for incoming messages
         print(f"\n⏳ Waiting {wait_time} seconds before closing connection...")
-        print(f"📨 Listening for incoming messages...\n")
+        print(f"📨 Listening for incoming messages and sending ping every second...\n")
         
         start_time = asyncio.get_event_loop().time()
         received_messages = []
+        ping_results = []
+        last_ping_time = start_time
         
-        while (asyncio.get_event_loop().time() - start_time) < wait_time:
-            remaining_time = wait_time - (asyncio.get_event_loop().time() - start_time)
-            try:
-                # Try to receive a message with timeout
-                message = await asyncio.wait_for(websocket.recv(), timeout=min(remaining_time, 1.0))
-                timestamp = asyncio.get_event_loop().time() - start_time
-                
-                # Print the received message
-                if isinstance(message, str):
-                    print(f"[{timestamp:.2f}s] 📩 Received text message: {message}")
-                    received_messages.append({'type': 'text', 'data': message, 'timestamp': timestamp})
-                elif isinstance(message, bytes):
-                    print(f"[{timestamp:.2f}s] 📦 Received binary message: {len(message)} bytes")
-                    received_messages.append({'type': 'binary', 'length': len(message), 'timestamp': timestamp})
+        async def receive_messages():
+            """Coroutine to receive messages"""
+            while (asyncio.get_event_loop().time() - start_time) < wait_time:
+                remaining_time = wait_time - (asyncio.get_event_loop().time() - start_time)
+                if remaining_time <= 0:
+                    break
+                try:
+                    message = await asyncio.wait_for(websocket.recv(), timeout=min(remaining_time, 0.1))
+                    timestamp = asyncio.get_event_loop().time() - start_time
                     
-            except asyncio.TimeoutError:
-                # No message received in this interval, continue waiting
-                continue
-            except websockets.exceptions.ConnectionClosed:
-                print(f"\n⚠️  Connection closed by server")
-                break
+                    # Print the received message
+                    if isinstance(message, str):
+                        print(f"[{timestamp:.2f}s] 📩 Received text message: {message}")
+                        received_messages.append({'type': 'text', 'data': message, 'timestamp': timestamp})
+                    elif isinstance(message, bytes):
+                        print(f"[{timestamp:.2f}s] 📦 Received binary message: {len(message)} bytes")
+                        received_messages.append({'type': 'binary', 'length': len(message), 'timestamp': timestamp})
+                        
+                except asyncio.TimeoutError:
+                    continue
+                except websockets.exceptions.ConnectionClosed:
+                    print(f"\n⚠️  Connection closed by server")
+                    break
+        
+        async def send_pings():
+            """Coroutine to send pings every second"""
+            nonlocal last_ping_time
+            while (asyncio.get_event_loop().time() - start_time) < wait_time:
+                current_time = asyncio.get_event_loop().time()
+                
+                # Send ping every second
+                if current_time - last_ping_time >= 1.0:
+                    try:
+                        timestamp = current_time - start_time
+                        ping_start = asyncio.get_event_loop().time()
+                        pong_waiter = await websocket.ping()
+                        await asyncio.wait_for(pong_waiter, timeout=5)
+                        ping_end = asyncio.get_event_loop().time()
+                        rtt = round((ping_end - ping_start) * 1000, 2)
+                        
+                        print(f"[{timestamp:.2f}s] 🏓 Ping successful (RTT: {rtt}ms)")
+                        ping_results.append({'timestamp': timestamp, 'rtt': rtt})
+                        last_ping_time = current_time
+                        
+                    except asyncio.TimeoutError:
+                        print(f"[{timestamp:.2f}s] ⚠️  Ping timeout")
+                    except websockets.exceptions.ConnectionClosed:
+                        break
+                
+                await asyncio.sleep(0.1)
+        
+        # Run both tasks concurrently
+        try:
+            await asyncio.gather(
+                receive_messages(),
+                send_pings()
+            )
+        except websockets.exceptions.ConnectionClosed:
+            print(f"\n⚠️  Connection closed by server")
         
         result['received_messages'] = received_messages
+        result['ping_results'] = ping_results
         print(f"\n⏱️  Wait time elapsed, closing connection.")
         
     except asyncio.TimeoutError:
@@ -149,6 +190,17 @@ def print_result(result: dict) -> None:
         text_count = sum(1 for m in messages if m.get('type') == 'text')
         binary_count = sum(1 for m in messages if m.get('type') == 'binary')
         print(f"Messages Received: {len(messages)} total ({text_count} text, {binary_count} binary)")
+    
+    # Print ping statistics
+    if result.get('ping_results'):
+        pings = result['ping_results']
+        if pings:
+            rtts = [p['rtt'] for p in pings]
+            avg_rtt = sum(rtts) / len(rtts)
+            min_rtt = min(rtts)
+            max_rtt = max(rtts)
+            print(f"Ping Statistics: {len(pings)} pings sent")
+            print(f"  RTT - Min: {min_rtt}ms, Max: {max_rtt}ms, Avg: {avg_rtt:.2f}ms")
     
     # Print SSL information
     if result['ssl_info']:
